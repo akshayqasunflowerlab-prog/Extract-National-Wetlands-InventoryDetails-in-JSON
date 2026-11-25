@@ -1,5 +1,7 @@
+
 import { test, expect } from '@playwright/test';
 import { PropertyViewerPage } from '../pages/property-viewer.page';
+import type { WetlandPopupExtraction } from '../models/WetlandDetails.model';
 
 import * as fs from 'fs';
 import * as path from 'path';
@@ -7,21 +9,15 @@ import * as path from 'path';
 interface AddressTestData {
   featureId: string;
   address: string;
-  mapClickX: number;
-  mapClickY: number;
 }
 
-// STEP 1: Resolve the project root.
 function projectRootPath(): string {
   return path.resolve(__dirname, '..');
 }
 
-// STEP 2: Load and validate address test data.
 function loadAddressTestData(): AddressTestData[] {
-  const projectRoot = projectRootPath();
-
   const inputPath = path.join(
-    projectRoot,
+    projectRootPath(),
     'test-data',
     'address-input.json'
   );
@@ -44,11 +40,7 @@ function loadAddressTestData(): AddressTestData[] {
       typeof item.featureId !== 'string' ||
       item.featureId.trim() === '' ||
       typeof item.address !== 'string' ||
-      item.address.trim() === '' ||
-      typeof item.mapClickX !== 'number' ||
-      !Number.isFinite(item.mapClickX) ||
-      typeof item.mapClickY !== 'number' ||
-      !Number.isFinite(item.mapClickY)
+      item.address.trim() === ''
     ) {
       throw new Error(
         `Invalid input record: ${JSON.stringify(item)}`
@@ -57,124 +49,144 @@ function loadAddressTestData(): AddressTestData[] {
   }
 
   console.log('Input JSON loaded successfully.');
-  console.log('Input file:', inputPath);
   console.log('Total addresses:', data.length);
 
   return data as AddressTestData[];
 }
 
-// STEP 3: Main extraction test.
 test(
-  'Automatically search address and extract wetland information',
+  'Find property parcel and extract intersecting wetland General tab',
   async ({ page }) => {
-    // Three Identify attempts can take up to 90 seconds per address.
-    // Allow sufficient time for address search, popup rendering and saving.
     test.setTimeout(300000);
 
-    const addressRecords = loadAddressTestData();
     const baseUrl = process.env.BASE_URL;
 
     if (!baseUrl) {
-      throw new Error('BASE_URL is not configured.');
+      throw new Error(
+        'BASE_URL is not configured. Check your environment configuration.'
+      );
     }
 
+    const addressRecords = loadAddressTestData();
     const viewer = new PropertyViewerPage(page);
 
+    const diagnosticDirectory = path.join(
+      projectRootPath(),
+      'test-results',
+      'diagnostics'
+    );
+
+    const outputDirectory = path.join(
+      projectRootPath(),
+      'test-results',
+      'json'
+    );
+
+    fs.mkdirSync(diagnosticDirectory, { recursive: true });
+    fs.mkdirSync(outputDirectory, { recursive: true });
+
+    const runTimestamp = new Date().toISOString().replace(/\D/g, '');
+
+    // Open the Wetlands Mapper application once.
+    await viewer.open(baseUrl);
+
     for (const input of addressRecords) {
-      console.log('\n========== START EXTRACTION ==========');
+      console.log('\n========== START PROPERTY EXTRACTION ==========');
       console.log('Feature ID:', input.featureId);
       console.log('Address:', input.address);
 
-      // STEP 4: Open the website.
-      await viewer.open(baseUrl);
+      // STEP 1: Search for the address in the visible Wetlands Mapper UI.
+      const mapLocation = await viewer.searchAddress(input.address);
+      const geocodedPoint = mapLocation.diagnostic?.originalGeographicPoint;
 
-      // STEP 5: Search the address.
-      await viewer.searchAddress(input.address);
+      if (!geocodedPoint) {
+        throw new Error(
+          `The address search did not return map coordinates for: ${input.address}`
+        );
+      }
 
-      // STEP 6: Capture GIS wetland information.
-      const wetlandFeatures = await viewer.selectMapFeature({
-        x: input.mapClickX,
-        y: input.mapClickY
-      });
-
-      expect(wetlandFeatures.length).toBeGreaterThan(0);
-
-      console.log('\nExtracted GIS wetland information:');
-      console.log(JSON.stringify(wetlandFeatures, null, 2));
-
-      // STEP 7: Prepare output location.
-      const outputDirectory = path.join(
-        projectRootPath(),
-        'test-results',
-        'json'
+      // STEP 2: Find the actual property parcel.
+      const parcel = await viewer.findParcelByAddress(
+        input.address
       );
 
-      fs.mkdirSync(outputDirectory, {
-        recursive: true
-      });
+      expect(parcel.parcelId).not.toBe('');
+      expect(parcel.geometry.rings.length).toBeGreaterThan(0);
 
+      // STEP 3: Find wetlands intersecting the parcel polygon.
+      const parcelWetlandFeatures =
+        await viewer.getParcelWetlandIntersections(parcel);
+
+      console.log(
+        '\nIntersecting wetlands:',
+        parcelWetlandFeatures.length
+      );
+
+      // STEP 4: Find and extract the nearest PUBHx feature to the address.
+      const nearestPubhx = await viewer.findNearestPubhxWetland(
+        geocodedPoint
+      );
+      const wetlandExtractions: WetlandPopupExtraction[] = [
+        await viewer.extractGeneralTabForWetland(nearestPubhx)
+      ];
+
+      // STEP 5: Save the complete extraction result.
       const safeFeatureId = input.featureId.replace(
         /[^a-zA-Z0-9_-]/g,
         '_'
       );
 
-      const outputPath = path.join(
-        outputDirectory,
-        `${safeFeatureId}.json`
-      );
-
-      // STEP 8: Save GIS data first.
-      // This preserves GIS extraction even if General tab extraction fails.
-      const result: {
-        featureId: string;
-        address: string;
-        extractedAt: string;
-        wetlandFeatures: typeof wetlandFeatures;
-        general: Awaited<
-          ReturnType<PropertyViewerPage['extractGeneralTab']>
-        > | null;
-      } = {
+      const output = {
         featureId: input.featureId,
-        address: input.address,
+        inputAddress: input.address,
         extractedAt: new Date().toISOString(),
-        wetlandFeatures,
-        general: null
+
+        parcel,
+
+        wetlandIntersection: {
+          layerId: 1,
+          layerName: 'Wetlands_CONUS_East',
+          totalIntersectingWetlands: parcelWetlandFeatures.length,
+          features: parcelWetlandFeatures
+        },
+
+        nearestWetland: nearestPubhx,
+        wetlands: wetlandExtractions
       };
 
-      fs.writeFileSync(
-        outputPath,
-        JSON.stringify(result, null, 2),
-        'utf-8'
+      const outputPath = path.join(
+        outputDirectory,
+        `${safeFeatureId}-${runTimestamp}.json`
       );
-
-      console.log('\nGIS JSON saved successfully:');
-      console.log(outputPath);
-
-      // STEP 9: Extract General tab information.
-      // This waits for actual field values, not only popup visibility.
-      const general = await viewer.extractGeneralTab();
-
-      expect(general.wetlandType).not.toBe('');
-      expect(general.classification).not.toBe('');
-
-      console.log('\nExtracted General tab information:');
-      console.log(JSON.stringify(general, null, 2));
-
-      // STEP 10: Update JSON with General tab data.
-      result.general = general;
 
       fs.writeFileSync(
         outputPath,
-        JSON.stringify(result, null, 2),
+        JSON.stringify(output, null, 2),
         'utf-8'
       );
 
-      console.log('\nFinal JSON updated successfully:');
-      console.log(outputPath);
+      // Also preserve the GIS diagnostic information.
+      const diagnosticPath = path.join(
+        diagnosticDirectory,
+        `parcel-lookup-${safeFeatureId}-${runTimestamp}.json`
+      );
 
+      fs.writeFileSync(
+        diagnosticPath,
+        JSON.stringify(output, null, 2),
+        'utf-8'
+      );
+
+      console.log('\n========== EXTRACTION SUMMARY ==========');
+      console.log('Parcel ID:', parcel.parcelId);
+      console.log('Property:', parcel.propertyAddress);
       console.log(
-        '\n========== EXTRACTION COMPLETED ==========\n'
+        'Intersecting wetlands:',
+        parcelWetlandFeatures.length
       );
+      console.log('General tabs extracted:', wetlandExtractions.length);
+      console.log('JSON output:', outputPath);
+      console.log('=========================================');
     }
   }
 );

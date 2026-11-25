@@ -21,5 +21,10 @@ General tab and saves one JSON record per configured map feature.
 - `npm run test:debug` opens Playwright Inspector.
 - `npm run report` opens the HTML test report.
 
-Successful extraction writes `test-results/wetland-extraction.json`.
+The headed run opens the mapper, closes the disclaimer, and visibly searches
+each address from `test-data/address-input.json` before extracting wetland
+details. Each successful run writes uniquely named JSON files to
+`test-results/json/` and `test-results/diagnostics/`.
+The `address` value can be a street address alone or include city, state, and
+ZIP after commas; parcel matching uses the first address line.
 Description, Reports, and About tab data are intentionally excluded.
