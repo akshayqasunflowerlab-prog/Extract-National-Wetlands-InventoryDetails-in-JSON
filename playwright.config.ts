@@ -11,7 +11,7 @@ export default defineConfig({
   expect: {
     timeout: 15_000,
   },
-  reporter: [['list'], ['html', { open: 'never' }], ['junit', {
+  reporter: [['list'], ['html', { outputFolder: 'playwright-report', open: 'never' }], ['junit', {
     outputFile: 'test-results/e2e-junit.xml'
   }]],
   use: {

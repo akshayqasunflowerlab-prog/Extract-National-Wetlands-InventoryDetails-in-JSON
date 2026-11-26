@@ -42,6 +42,17 @@ pipeline {
 
     post {
         always {
+            echo 'Publishing Playwright HTML Report'
+
+            publishHTML(target: [
+                reportName: 'Playwright Automation Report',
+                reportDir: 'playwright-report',
+                reportFiles: 'index.html',
+                keepAll: true,
+                alwaysLinkToLastBuild: true,
+                allowMissing: true
+            ])
+            
             junit(
             testResults: 'test-results/e2e-junit.xml',
             allowEmptyResults: true
